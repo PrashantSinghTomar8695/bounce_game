@@ -1,0 +1,96 @@
++ set -o errexit -o nounset -o pipefail
++ ((  BASH_VERSINFO[0] >= 4  ))
++ exec
++ for cap in cup setaf sgr0 smcup rmcup civis cnorm
++ tput cup
++ for cap in cup setaf sgr0 smcup rmcup civis cnorm
++ tput setaf
++ for cap in cup setaf sgr0 smcup rmcup civis cnorm
++ tput sgr0
++ for cap in cup setaf sgr0 smcup rmcup civis cnorm
++ tput smcup
++ for cap in cup setaf sgr0 smcup rmcup civis cnorm
++ tput rmcup
++ for cap in cup setaf sgr0 smcup rmcup civis cnorm
++ tput civis
++ for cap in cup setaf sgr0 smcup rmcup civis cnorm
++ tput cnorm
+++ stty -g
++ SAVED_STTY=500:5:bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0
+++ tput cup 0 0
+++ head -c -4
++ T_CUP_BASE='['
+++ tput clear
++ T_CLR='[H[2J[3J'
+++ tput bold
++ T_BOLD='[1m'
+++ tput sgr0
++ T_RST='(B[m'
+++ tput civis
++ T_CIVIS='[?25l'
+++ tput cnorm
++ T_CNORM='[?12l[?25h'
++ declare -A TC
++ C_BALL_S=196
++ C_BALL_L=214
++ C_RING=226
++ C_PORTAL_OFF=240
++ C_PORTAL_ON=51
++ C_WALL=88
++ C_TRAMP=27
++ C_SPIKE=196
++ C_WATER=33
++ C_PIPE_U=46
++ C_PIPE_D=202
++ C_ENEMY=160
++ C_CHKPT=220
++ C_HUD=255
++ C_LIVES=196
++ C_WIN=46
++ readonly BALL_R_SMALL=1 BALL_R_LARGE=2
++ BALL_R_SMALL=1
++ BALL_R_LARGE=2
++ readonly JUMP_SMALL=5 JUMP_LARGE=9
++ JUMP_SMALL=5
++ JUMP_LARGE=9
++ readonly GRAVITY=1 MAX_FALL=8 MAX_HSPD=4
++ GRAVITY=1
++ MAX_FALL=8
++ MAX_HSPD=4
++ readonly BUOY_LARGE=2 BUOY_SMALL=1
++ BUOY_LARGE=2
++ BUOY_SMALL=1
++ readonly TRAMP_BOOST=12
++ TRAMP_BOOST=12
++ readonly LG_W=40 LG_H=20 MAP_TOP=3
++ LG_W=40
++ LG_H=20
++ MAP_TOP=3
++ readonly FRAME_DELAY=0.08
++ FRAME_DELAY=0.08
++ declare -i ROWS COLS SCALE_X SCALE_Y
+++ tput lines
++ ROWS=30
+++ tput cols
++ COLS=120
++ declare -i bx=5 by=15 bvx=0 bvy=0
++ declare -i ball_r=1 is_large=0
++ declare -i on_ground=0 in_water=0
++ declare -i lives=3 score=0
++ declare -i rings_total=0 rings_left=0
++ declare -i current_level=1
++ declare -i invincible=0 portal_open=0
++ declare -i cx=5 cy=15
++ declare cheat_str=
++ LEVEL_MAP=()
++ declare -a LEVEL_MAP
++ MOV_X=()
++ MOV_Y=()
++ MOV_DX=()
++ MOV_RANGE=()
++ declare -a MOV_X MOV_Y MOV_DX MOV_RANGE
++ recalc_scale
++ SCALE_X=2
++ SCALE_Y=1
++ ((  SCALE_X < 1  ))
++ ((  SCALE_Y < 1  ))
