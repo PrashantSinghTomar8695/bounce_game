@@ -14,6 +14,10 @@ set -o nounset -o pipefail
 # ── Require bash 4+ ─────────────────────────────────────────
 [[ ${BASH_VERSINFO[0]} -ge 4 ]] || { echo "bash 4+ required" >&2; exit 1; }
 
+# Issue #15: UTF-8 locale guard
+[[ "${LANG:-}${LC_ALL:-}" == *UTF-8* || "${LANG:-}${LC_ALL:-}" == *utf-8* ]] || \
+  echo "Warning: non-UTF-8 locale detected — glyphs may not render correctly" >&2
+
 # ── Guard: must have a controlling terminal (ULSAH §3)
 # Test /dev/tty directly – fd 0/1 may be redirected (e.g. bash -x ... 2>err)
 # yet the process still has a controlling terminal via /dev/tty.
@@ -32,17 +36,29 @@ SAVED_STTY=$(stty -g)          # save full terminal state
 term_setup() {
   tput smcup                   # alternate screen buffer
   tput civis                   # hide cursor
-  stty -echo -icanon -isig min 0 time 0   # raw; min 0 = non-blocking reads
-  # (min 1 ignores bash read -t timeout on Linux — ULSAH §3)
-  cache_colors                 # cache all tput escape codes (ULSAH §2 – avoid fork loops)
+  # min 1: blocking reads block correctly (title screen, game-over prompt).
+  # The game loop uses  read -t 0  (bash select() poll) which never calls
+  # read() when no data is ready, so min 1 does NOT affect it. (ULSAH §3)
+  stty -echo -icanon -isig min 1 time 0
+
+  # fd 4: fork-free sleep via a self-deleting FIFO.
+  # read -t N <&4 blocks for N seconds on an empty pipe — no child process,
+  # and crucially never reads from the keyboard (fd 3). (issue #11)
+  local _fifo; _fifo=$(mktemp -u)
+  mkfifo "$_fifo"
+  exec 4<>"$_fifo"             # open read+write; keeps pipe alive after rm
+  rm -f "$_fifo"               # unlink name; fd 4 holds the inode open
+
+  cache_colors                 # cache all tput escape codes (ULSAH §2)
   trap term_cleanup EXIT INT TERM HUP
   trap handle_winch SIGWINCH
 }
 
 term_cleanup() {
-  stty "$SAVED_STTY"           # restore terminal state
-  tput rmcup                   # restore primary screen
-  tput cnorm                   # show cursor
+  stty "$SAVED_STTY"
+  tput rmcup
+  tput cnorm
+  exec 4>&-  2>/dev/null || true   # close sleep FIFO
 }
 
 handle_winch() {               # SIGWINCH – re-query size (ULSAH §9)
@@ -237,6 +253,9 @@ load_level() {
 
   bvx=0; bvy=0; ball_r=$BALL_R_SMALL; is_large=0
   on_ground=0; in_water=0; portal_open=0; cheat_str=""
+  # Reset ghost-trail trackers so old positions from previous level aren't erased
+  PREV_BALL_TR=-1; PREV_BALL_TC=-1
+  PREV_MOV_TR=(); PREV_MOV_TC=()
 }
 
 # ════════════════════════════════════════════════════════════
@@ -256,8 +275,25 @@ set_cell() {          # set_cell row col char
   LEVEL_MAP[$r]="${line:0:c}${ch}${line:c+1}"
 }
 
-is_solid() { local c; c=$(map_cell "$1" "$2"); [[ "$c" == '#' || "$c" == 'T' ]]; }
-is_water_cell() { local c; c=$(map_cell "$1" "$2"); [[ "$c" == '~' || "$c" == '=' ]]; }
+# Issue #3 fix: inline map lookups — zero subshells in physics hot path
+# (was: is_solid uses c=$(map_cell) = fork per cell = ≥96 forks/sec)
+_cell_at() {   # _cell_at row col → sets global _CA
+  local _r=$1 _c=$2
+  if (( _r < 0 || _r >= ${#LEVEL_MAP[@]} || _c < 0 || _c >= LG_W )); then
+    _CA='#'; return
+  fi
+  local _ln="${LEVEL_MAP[$_r]}"
+  _CA="${_ln:$_c:1}"
+}
+
+is_solid() {
+  _cell_at "$1" "$2"
+  [[ "$_CA" == '#' || "$_CA" == 'T' ]]
+}
+is_water_cell() {
+  _cell_at "$1" "$2"
+  [[ "$_CA" == '~' || "$_CA" == '=' ]]
+}
 
 # Circle–box sweep: check all edge cells in direction
 check_dir() {
@@ -274,7 +310,8 @@ check_dir() {
 check_trampoline() {
   local bot=$(( by + ball_r )) dc
   for (( dc=-ball_r; dc<=ball_r; dc++ )); do
-    [[ "$(map_cell $bot $(( bx+dc )))" == 'T' ]] && return 0
+    _cell_at $bot $(( bx+dc ))
+    [[ "$_CA" == 'T' ]] && return 0
   done
   return 1
 }
@@ -351,13 +388,16 @@ try_inflate() {
 }
 
 check_interactions() {
-  local r c cell
+  local r c
   for (( r=by-ball_r; r<=by+ball_r; r++ )); do
     for (( c=bx-ball_r; c<=bx+ball_r; c++ )); do
-      cell=$(map_cell $r $c)
-      case "$cell" in
+      _cell_at $r $c   # inline — no subshell (issue #3)
+      case "$_CA" in
         O) set_cell $r $c ' '; (( rings_left-- )); (( score+=100 ))
-           (( rings_left == 0 )) && portal_open=1 ;;
+           if (( rings_left == 0 )); then
+             portal_open=1
+             _notify_portal   # issue #6: portal-opened notification
+           fi ;;
         '^') (( invincible )) || { do_pop; return 1; } ;;
         E)   (( portal_open )) && { next_level; return 2; } ;;
         I)   try_inflate ;;
@@ -406,12 +446,26 @@ update_movers() {
 }
 
 # ════════════════════════════════════════════════════════════
+#  NOTIFICATIONS  (issue #6)
+# ════════════════════════════════════════════════════════════
+_notify_portal() {
+  local msg="  ✦  ALL RINGS COLLECTED — PORTAL OPEN!  ✦  "
+  local col=$(( (COLS - ${#msg}) / 2 ))
+  local row=$(( (ROWS) / 2 ))
+  printf -v _s '\e[%d;%dH' "$row" "$col"; FB+="$_s"
+  FB+="${TC[226]}${T_BOLD}${msg}${T_RST}"
+  printf '%s' "$FB"
+  read -t 1.5 <&4 2>/dev/null || true   # FIFO sleep: never steals a keypress
+  FB=""
+}
+
+# ════════════════════════════════════════════════════════════
 #  DEATH / RESPAWN
 # ════════════════════════════════════════════════════════════
 do_pop() {
   (( lives-- ))
   render_hud
-  sleep 0.4
+  read -t 0.4 <&4 2>/dev/null || true   # FIFO sleep: never steals a keypress
   if (( lives <= 0 )); then
     game_over_screen
   else
@@ -419,15 +473,25 @@ do_pop() {
   fi
 }
 
+# ════════════════════════════════════════════════════════════
+#  GAME-OVER SCREEN  (issue #10 — richer panel)
+# ════════════════════════════════════════════════════════════
 game_over_screen() {
+  local rings_got=$(( rings_total - rings_left ))
   clr_scr
-  move_to 10 15; fg $C_LIVES; attr_bold
-  printf "  ★  GAME OVER  ★   Score: %d" "$score"
-  attr_rst
-  move_to 12 15; printf "Press R to restart or Q to quit"
-  tput cnorm
+  local r=$(( ROWS/2 - 3 )) c=$(( COLS/2 - 20 ))
+  move_to $r          $c; fg 196; attr_bold; printf '┌%s┐' "$(printf '─%.0s' {1..40})"
+  move_to $(( r+1 ))  $c; printf '│'; fg 196; printf '  ★  GAME OVER  ★  '; fg 240; printf '%21s' ''; fg 196; printf '│'
+  move_to $(( r+2 ))  $c; printf '├%s┤' "$(printf '─%.0s' {1..40})"
+  move_to $(( r+3 ))  $c; fg 255; attr_rst; printf '│  Level Reached : %d / 3%*s│' "$current_level" 22 ''
+  move_to $(( r+4 ))  $c; printf '│  Rings Collected: %d / %d%*s│' "$rings_got" "$rings_total" 20 ''
+  move_to $(( r+5 ))  $c; printf '│  Final Score   : %06d%*s│' "$score" 22 ''
+  move_to $(( r+6 ))  $c; fg 196; printf '├%s┤' "$(printf '─%.0s' {1..40})"
+  move_to $(( r+7 ))  $c; fg 46;  printf '│  R → Restart   │   Q → Quit%*s│' 17 ''
+  move_to $(( r+8 ))  $c; fg 196; printf '└%s┘' "$(printf '─%.0s' {1..40})"
+  attr_rst; tput cnorm
   local k
-  while IFS= read -rsn1 k <&3; do   # fd 3 = controlling terminal
+  while IFS= read -rsn1 k <&3; do
     case "${k,,}" in
       r) tput civis; start_game; return ;;
       q) term_cleanup; exit 0 ;;
@@ -457,37 +521,54 @@ lg2tc_v() { printf -v "$1" '%d' $(( 1     + $2 * SCALE_X )); }  # lg2tc_v varnam
 # Frame buffer: accumulate the entire frame into FB, flush once.
 declare FB=""   # frame buffer
 
-# _cup: append ANSI cursor-position directly — no tput subshell (ULSAH §2)
-# We verified 'cup' capability at startup, so \e[r;cH is safe to use directly.
+# Previous ball/mover positions for ghost-trail erasing (issues #1, #2)
+declare -i PREV_BALL_TR=-1 PREV_BALL_TC=-1
+declare -a PREV_MOV_TR=() PREV_MOV_TC=()
+
 _cup() { printf -v _s '\e[%d;%dH' "$1" "$2"; FB+="$_s"; }  # 1-based row,col
 _fg()  { FB+="${TC[$1]:-}"; }                                 # zero forks
 _rst() { FB+="$T_RST"; }
 _bld() { FB+="$T_BOLD"; }
 _str() { FB+="$*"; }
+_eol() { FB+=$'\e[K'; }   # erase to end-of-line (issue #4)
 
+# Issue #7: 2-row HUD with │ delimiters and per-section colours
 render_hud() {
-  local i
-  printf -v _s '\e[1;1H'; FB+="$_s"   # row 1, col 1 — no subshell
-  _fg  $C_HUD; _bld
-  _str "BOUNCE BASH  "
-  _fg  $C_LIVES
+  local i lives_str rings_str score_str status_str
+
+  # Row 1: title │ lives │ rings │ score │ level
+  printf -v _s '\e[1;1H'; FB+="$_s"
+  _fg $C_HUD; _bld; _str "BOUNCE"; _rst
+  _fg $C_HUD; _str "  "
+
+  _fg $C_LIVES
   for (( i=0; i<lives; i++ ));  do _str "♥ "; done
   for (( i=lives; i<3; i++ ));  do _str "♡ "; done
-  _fg  $C_HUD
-  local hud_str
-  printf -v hud_str "  Rings: %d/%d  Score: %05d  Lvl: %d" \
-    $(( rings_total - rings_left )) "$rings_total" "$score" "$current_level"
-  _str "$hud_str"
-  (( invincible )) && { _fg 226; _str "  [INVINCIBLE]"; }
-  (( is_large ))   && { _fg $C_BALL_L; _str "  [LARGE]"; }
-  _rst
-  printf -v _s '\e[2;1H'; FB+="$_s"   # row 2
+
+  _fg 240; _str " │ "
+  _fg $C_RING
+  printf -v rings_str "Rings %d/%d" $(( rings_total - rings_left )) "$rings_total"
+  _str "$rings_str"
+
+  _fg 240; _str " │ "
+  _fg 226
+  printf -v score_str "Score %06d" "$score"   # issue #14: 6-digit score
+  _str "$score_str"
+
+  _fg 240; _str " │ "
+  _fg $C_HUD; _str "Lvl ${current_level}/3"
+
+  if (( invincible )); then _fg 240; _str " │ "; _fg 226; _bld; _str "INVINCIBLE"; _rst; fi
+  if (( is_large   )); then _fg 240; _str " │ "; _fg $C_BALL_L; _str "LARGE"; fi
+  _rst; _eol   # issue #4: clear stale status flags to EOL
+
+  # Row 2: separator
+  printf -v _s '\e[2;1H'; FB+="$_s"
   local sep; printf -v sep '%*s' "$COLS" ''; sep="${sep// /─}"
-  _str "$sep"
+  _fg 240; _str "$sep"; _rst
 }
 
 render_map() {
-  # ULSAH §2: avoid per-cell subshells – use inline arithmetic and cached colours.
   local r c tr tc cell line
   for (( r=0; r<LG_H; r++ )); do
     (( tr = MAP_TOP + r * SCALE_Y ))
@@ -496,7 +577,7 @@ render_map() {
     for (( c=0; c<LG_W; c++ )); do
       (( tc = 1 + c * SCALE_X ))
       (( tc > COLS )) && break
-      cell="${line:$c:1}"    # explicit $c (ULSAH §2 clarity)
+      cell="${line:$c:1}"
       printf -v _s '\e[%d;%dH' "$tr" "$tc"; FB+="$_s"
       case "$cell" in
         '#') _fg $C_WALL;        _str '█' ;;
@@ -517,21 +598,36 @@ render_map() {
   done
 }
 
+# Issue #2: erase previous mover positions before redrawing
 render_movers() {
   local i tr tc
   for (( i=0; i<${#MOV_X[@]}; i++ )); do
     (( tr = MAP_TOP + MOV_Y[i] * SCALE_Y ))
     (( tc = 1      + MOV_X[i] * SCALE_X ))
+    # Erase previous position if it changed
+    if [[ -n "${PREV_MOV_TR[$i]:-}" ]] &&
+       (( PREV_MOV_TR[i] != tr || PREV_MOV_TC[i] != tc )); then
+      printf -v _s '\e[%d;%dH' "${PREV_MOV_TR[$i]}" "${PREV_MOV_TC[$i]}"; FB+="$_s"
+      _str ' '
+    fi
+    PREV_MOV_TR[$i]=$tr; PREV_MOV_TC[$i]=$tc
     (( tr < MAP_TOP || tr > ROWS || tc < 1 || tc > COLS )) && continue
     printf -v _s '\e[%d;%dH' "$tr" "$tc"; FB+="$_s"
     _fg $C_ENEMY; _bld; _str '◆'; _rst
   done
 }
 
+# Issue #1: erase previous ball position before redrawing
 render_ball() {
   local tr tc
   (( tr = MAP_TOP + by * SCALE_Y ))
   (( tc = 1      + bx * SCALE_X ))
+  # Erase old position
+  if (( PREV_BALL_TR >= MAP_TOP && (PREV_BALL_TR != tr || PREV_BALL_TC != tc) )); then
+    printf -v _s '\e[%d;%dH' "$PREV_BALL_TR" "$PREV_BALL_TC"; FB+="$_s"
+    _str ' '
+  fi
+  PREV_BALL_TR=$tr; PREV_BALL_TC=$tc
   (( tr < MAP_TOP || tr > ROWS || tc < 1 || tc > COLS )) && return
   printf -v _s '\e[%d;%dH' "$tr" "$tc"; FB+="$_s"
   if (( is_large )); then
@@ -542,69 +638,115 @@ render_ball() {
   _rst
 }
 
+# Issue #9: persistent footer with control hints
+render_footer() {
+  printf -v _s '\e[%d;1H' "$ROWS"; FB+="$_s"
+  _fg 240
+  _str "  A/D:Move │ Space/W:Jump │ I/D-pipe:Size │ Rings:"
+  _fg $C_RING; _str "◎"; _fg 240; _str "│Portal:"; _fg $C_PORTAL_ON; _str "✦"; _fg 240
+  _str "  Q:Quit"; _eol; _rst
+}
+
 full_render() {
-  # Build the entire frame in FB, then flush in a single write (ULSAH §2)
   FB=""
   render_hud
   render_map
   render_movers
   render_ball
-  printf '%s' "$FB"   # one write(2) syscall for the whole frame
+  render_footer
+  printf '%s' "$FB"
 }
 
 # ════════════════════════════════════════════════════════════
 #  INPUT  (ULSAH §3 – stty raw; fd 3 = controlling terminal,
 #          opened once at startup with  exec 3<>/dev/tty )
 # ════════════════════════════════════════════════════════════
-declare -i inp_left=0 inp_right=0 inp_jump=0
 
-read_input() {
-  inp_left=0; inp_right=0; inp_jump=0
-  local k esc
-  # Non-blocking read from fd 3 (pre-opened /dev/tty – ULSAH §3)
-  IFS= read -rsn1 -t 0.001 k <&3 2>/dev/null || return 0
+# Held-key state (persist across frames for smooth movement)
+declare -i KEY_LEFT=0 KEY_RIGHT=0 KEY_JUMP=0
 
-  # Escape sequence (arrow keys)
-  if [[ "$k" == $'\e' ]]; then
-    IFS= read -rsn2 -t 0.05 esc <&3 2>/dev/null || true
-    case "$esc" in
-      '[D') inp_left=1  ;;
-      '[C') inp_right=1 ;;
-      '[A') inp_jump=1  ;;
-    esac
-    return 0
-  fi
+# Jump buffer: number of ticks the jump input remains active
+# ("coyote time" — forgives pressing jump a frame before landing)
+declare -i JUMP_BUFFER=0
+readonly JUMP_BUFFER_TICKS=4
 
-  # Cheat-code accumulator
-  if [[ "$k" =~ ^[0-9]$ ]]; then
+_process_key() {              # handle one decoded key string
+  local k="$1"
+  case "$k" in
+    LEFT)  KEY_LEFT=1  ;;
+    RIGHT) KEY_RIGHT=1 ;;
+    JUMP)  KEY_JUMP=1; JUMP_BUFFER=$JUMP_BUFFER_TICKS ;;
+    QUIT)  term_cleanup; exit 0 ;;
+  esac
+
+  # Cheat-code accumulator (only on printable single chars)
+  if [[ "${#k}" -eq 1 && "$k" =~ ^[0-9]$ ]]; then
     cheat_str="${cheat_str}${k}"
     (( ${#cheat_str} > 6 )) && cheat_str="${cheat_str: -6}"
     [[ "$cheat_str" == "787898" ]] && (( invincible = 1 - invincible )) && cheat_str=""
   fi
+}
 
-  case "${k,,}" in
-    a)      inp_left=1  ;;
-    d)      inp_right=1 ;;
-    ' '|w)  inp_jump=1  ;;
-    q)      term_cleanup; exit 0 ;;
-  esac
+read_input() {
+  # Reset held keys each frame then re-assert from queued input
+  # (keys not seen this frame will naturally go to 0)
+  KEY_LEFT=0; KEY_RIGHT=0; KEY_JUMP=0
+
+  local k esc raw
+  # Drain ALL queued bytes this tick — loop until fd 3 has no more data.
+  # -t 0 = poll only (return immediately if nothing), so no blocking.
+  # This prevents input lag from queued-up keypresses.
+  while IFS= read -rsn1 -t 0 raw <&3 2>/dev/null; do
+    if [[ "$raw" == $'\e' ]]; then
+      # Arrow key: read the [ and letter quickly but with a short timeout
+      # 0.02s is enough for a local terminal; won't block a full frame (0.08s)
+      IFS= read -rsn2 -t 0.05 esc <&3 2>/dev/null || esc=""  # issue #13: 50ms safe for SSH
+      case "$esc" in
+        '[D') _process_key LEFT  ;;
+        '[C') _process_key RIGHT ;;
+        '[A') _process_key JUMP  ;;
+        # bare ESC (esc==""): ignore — don't stall
+      esac
+    else
+      case "${raw,,}" in
+        a) _process_key LEFT  ;;
+        d) _process_key RIGHT ;;
+        'w'|' ') _process_key JUMP ;;
+        q) _process_key QUIT ;;
+        *) _process_key "$raw" ;;
+      esac
+    fi
+  done
+
+  # Decay jump buffer each tick
+  (( JUMP_BUFFER > 0 )) && (( JUMP_BUFFER-- )) || true
 }
 
 apply_input() {
-  if (( inp_left )); then
-    (( bvx -= 2 )); (( bvx < -MAX_HSPD )) && bvx=$(( -MAX_HSPD ))
-  elif (( inp_right )); then
-    (( bvx += 2 )); (( bvx > MAX_HSPD ))  && bvx=$MAX_HSPD
+  # Horizontal: snappier acceleration (step 3, not 2)
+  if (( KEY_LEFT )); then
+    (( bvx -= 3 ))
+    [[ $bvx -lt -MAX_HSPD ]] && bvx=$(( -MAX_HSPD ))
+  elif (( KEY_RIGHT )); then
+    (( bvx += 3 ))
+    [[ $bvx -gt MAX_HSPD ]] && bvx=$MAX_HSPD
   else
-    (( bvx > 0 )) && (( bvx-- ))
-    (( bvx < 0 )) && (( bvx++ ))
+    # Friction: decay toward 0 faster (step 2)
+    if (( bvx > 0 )); then
+      (( bvx -= 2 )); (( bvx < 0 )) && bvx=0
+    elif (( bvx < 0 )); then
+      (( bvx += 2 )); (( bvx > 0 )) && bvx=0
+    fi
   fi
 
-  if (( inp_jump )); then
+  # Jump: use buffer so pressing jump slightly before landing still works
+  if (( JUMP_BUFFER > 0 )); then
     if (( on_ground )); then
       bvy=$(( is_large ? -JUMP_LARGE : -JUMP_SMALL ))
+      JUMP_BUFFER=0    # consume buffer
     elif (( in_water )); then
       (( bvy -= 3 ))
+      JUMP_BUFFER=0
     fi
   fi
 }
@@ -630,8 +772,8 @@ TITLE
   move_to 14 15; printf "D / →   Move right"
   move_to 15 15; printf "Space/W/↑  Jump | Swim underwater"
   move_to 16 15; fg $C_RING; printf '◎'; attr_rst; printf " Collect all rings to unlock "; fg $C_PORTAL_ON; printf '✦'; attr_rst; printf " portal"
-  move_to 17 15; fg 226;  printf "Cheat: type 787898 → invincibility"; attr_rst
-  move_to 19 15; fg $C_WIN; attr_bold; printf "Press ENTER to start!"; attr_rst
+  # issue #5: cheat code removed from display (accumulator still works)
+  move_to 19 15; fg $C_WIN; attr_bold; printf "Press any key to play!"; attr_rst   # issue #8
   IFS= read -rsn1 <&3   # fd 3 = controlling terminal (ULSAH §3)
 }
 
@@ -655,7 +797,7 @@ start_game() {
     fi
     (( result == 2 )) && { init_movers; clr_scr; }
     full_render
-    sleep "$FRAME_DELAY"
+    read -t "$FRAME_DELAY" <&4 2>/dev/null || true  # fork-free sleep on FIFO (issue #11)
   done
 }
 

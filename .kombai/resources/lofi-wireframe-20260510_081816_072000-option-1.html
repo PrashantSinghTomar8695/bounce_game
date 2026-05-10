@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Bounce Bash – Terminal UI Redesign Wireframe</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Comic Sans MS', 'Chalkboard SE', 'Segoe UI', cursive;
+      background: #f0f0f0;
+      padding: 28px 20px;
+      color: #222;
+    }
+    h1 {
+      text-align: center;
+      font-size: 22px;
+      margin-bottom: 6px;
+      font-family: 'Comic Sans MS', cursive;
+      border-bottom: 2px dashed #999;
+      padding-bottom: 10px;
+      color: #111;
+    }
+    .subtitle {
+      text-align: center;
+      font-size: 13px;
+      color: #666;
+      margin-bottom: 32px;
+      font-family: 'Comic Sans MS', cursive;
+    }
+    .legend {
+      display: flex;
+      gap: 20px;
+      justify-content: center;
+      margin-bottom: 32px;
+      flex-wrap: wrap;
+    }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-family: 'Comic Sans MS', cursive;
+    }
+    .badge {
+      padding: 2px 8px;
+      border-radius: 3px;
+      font-size: 11px;
+      font-weight: bold;
+      color: white;
+      font-family: Arial, sans-serif;
+    }
+    .badge-modify { background: #4CAF50; }
+    .badge-new    { background: #FF9800; }
+    .badge-remove { background: #f44336; }
+
+    /* ── Terminal window chrome ── */
+    .screen-section {
+      max-width: 860px;
+      margin: 0 auto 48px;
+    }
+    .screen-label {
+      font-size: 15px;
+      font-family: 'Comic Sans MS', cursive;
+      font-weight: bold;
+      margin-bottom: 8px;
+      color: #444;
+    }
+    .screen-note {
+      font-size: 12px;
+      font-family: 'Comic Sans MS', cursive;
+      color: #777;
+      margin-bottom: 10px;
+      padding-left: 4px;
+    }
+    .terminal-window {
+      background: white;
+      border: 2px solid #555;
+      border-radius: 6px;
+      box-shadow: 5px 5px 0 #bbb;
+      overflow: hidden;
+    }
+    .terminal-titlebar {
+      background: #ddd;
+      border-bottom: 2px solid #555;
+      padding: 5px 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .tdot {
+      width: 11px; height: 11px;
+      border-radius: 50%;
+      border: 1px solid #aaa;
+      background: #eee;
+      display: inline-block;
+    }
+    .tname {
+      font-family: 'Courier New', monospace;
+      font-size: 12px;
+      color: #555;
+      margin-left: 8px;
+    }
+    .terminal-body {
+      font-family: 'Courier New', monospace;
+      font-size: 13px;
+      line-height: 1.45;
+      background: white;
+      padding: 10px 14px;
+      white-space: pre;
+      color: #111;
+      overflow-x: auto;
+    }
+    .row-hud1   { color: #111; font-weight: bold; }
+    .row-hud2   { color: #111; font-weight: bold; }
+    .row-sep    { color: #888; }
+    .row-map    { color: #444; }
+    .row-footer { color: #666; font-style: italic; }
+
+    /* annotation callout arrows */
+    .annotation-block {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      margin-top: 10px;
+    }
+    .callout {
+      background: #f9f9f9;
+      border: 1.5px dashed #aaa;
+      border-radius: 4px;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-family: 'Comic Sans MS', cursive;
+      color: #555;
+      flex: 1;
+    }
+    .callout strong { color: #333; }
+
+    /* badge overlay wrappers */
+    .fn-block {
+      position: relative;
+      display: inline-block;
+    }
+    .fn-badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-size: 10px;
+      font-weight: bold;
+      color: white;
+      font-family: Arial, sans-serif;
+      vertical-align: middle;
+      margin-left: 4px;
+    }
+
+    /* comparison table */
+    .compare-table {
+      max-width: 860px;
+      margin: 0 auto 48px;
+      width: 100%;
+      border-collapse: collapse;
+      font-family: 'Comic Sans MS', cursive;
+      font-size: 13px;
+    }
+    .compare-table th {
+      background: #ccc;
+      border: 2px solid #555;
+      padding: 8px 14px;
+      text-align: left;
+    }
+    .compare-table td {
+      border: 1.5px solid #999;
+      padding: 8px 14px;
+      vertical-align: top;
+      background: white;
+    }
+    .compare-table tr:nth-child(even) td { background: #fafafa; }
+    .old-col { color: #c0392b; }
+    .new-col { color: #27ae60; }
+
+    hr.divider {
+      border: none;
+      border-top: 2px dashed #ccc;
+      margin: 40px auto;
+      max-width: 860px;
+    }
+  </style>
+</head>
+<body>
+
+<h1>Bounce Bash — Terminal UI Redesign Wireframe</h1>
+<p class="subtitle">
+  Balsamiq-style lofi wireframe · Grayscale · Option 1 (Balanced Redesign)<br>
+  Generated: 2026-05-10 · Unique ID: 20260510_081816_072000
+</p>
+
+<!-- Legend -->
+<div class="legend">
+  <div class="legend-item"><span class="badge badge-modify">[MODIFY]</span> Existing bash function to update</div>
+  <div class="legend-item"><span class="badge badge-new">[NEW]</span> New bash function to add</div>
+  <div class="legend-item"><span class="badge badge-remove">[REMOVE]</span> Feature / line to remove</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════ -->
+<!-- SCREEN 1: TITLE SCREEN -->
+<!-- ═══════════════════════════════════════════════════════════ -->
+<div class="screen-section">
+  <div class="screen-label">Screen 1 — Title Screen (Redesigned)</div>
+  <div class="screen-note">
+    Key changes: controls grouped in a box · cheat hint removed · "any key" instead of "ENTER" · version/credit line added
+  </div>
+
+  <!-- MODIFY: title_screen() -->
+  <!-- NEW: draw_box() utility -->
+  <div style="position:relative; max-width:860px;">
+    <span class="badge badge-modify" style="position:absolute;top:-10px;left:0;z-index:10;">[MODIFY] title_screen() · bounce_bash.sh:654-675</span>
+    <span class="badge badge-remove" style="position:absolute;top:-10px;left:290px;z-index:10;">[REMOVE] cheat hint line · :672</span>
+    <span class="badge badge-new" style="position:absolute;top:-10px;right:0;z-index:10;">[NEW] draw_box() utility</span>
+  </div>
+
+  <div class="terminal-window" style="margin-top:18px;">
+    <div class="terminal-titlebar">
+      <span class="tdot"></span><span class="tdot"></span><span class="tdot"></span>
+      <span class="tname">bash — bounce_bash.sh (title screen)</span>
+    </div>
+    <div class="terminal-body"><span class="row-hud1">
+  ██████╗  ██████╗ ██╗   ██╗███╗   ██╗ ██████╗███████╗
+  ██╔══██╗██╔═══██╗██║   ██║████╗  ██║██╔════╝██╔════╝
+  ██████╔╝██║   ██║██║   ██║██╔██╗ ██║██║     █████╗
+  ██╔══██╗██║   ██║██║   ██║██║╚██╗██║██║     ██╔══╝
+  ██████╔╝╚██████╔╝╚██████╔╝██║ ╚████║╚██████╗███████╗
+  ╚═════╝  ╚═════╝  ╚═════╝ ╚═╝  ╚═══╝ ╚═════╝╚══════╝</span>
+<span class="row-sep">  ─────────────────────────────────────────────────────</span>
+
+  <span class="row-map">  ●  Small ball     ◉  Large ball</span>
+  <span class="row-map">  ◎  Collect all rings to unlock  ✦  exit portal</span>
+
+<span class="row-sep">  ┌─────────────────────────────────────┐</span>
+<span class="row-sep">  │          CONTROLS                   │</span>
+<span class="row-sep">  │  A  /  ←       Move left            │</span>
+<span class="row-sep">  │  D  /  →       Move right           │</span>
+<span class="row-sep">  │  Space / W / ↑ Jump · Swim          │</span>
+<span class="row-sep">  │  Q             Quit                 │</span>
+<span class="row-sep">  └─────────────────────────────────────┘</span>
+
+<span class="row-hud2">          ▶▶  Press any key to play!  ◀◀</span>
+
+<span class="row-footer">                           Bounce Bash v1.0  |  bash 4+</span>
+</div>
+  </div>
+
+  <div class="annotation-block">
+    <div class="callout">
+      <strong>Removed:</strong> The cheat hint <code>"Cheat: type 787898 → invincibility"</code> is removed from the title screen. A cheat code displayed openly is not a cheat code. Players can discover it naturally.
+    </div>
+    <div class="callout">
+      <strong>Changed:</strong> "Press ENTER" → "Press any key to play!" to match the actual <code>read -rsn1</code> behaviour. Controls are now in a drawn box for better visual grouping.
+    </div>
+  </div>
+</div>
+
+<hr class="divider" />
+
+<!-- ═══════════════════════════════════════════════════════════ -->
+<!-- SCREEN 2: GAMEPLAY / HUD -->
+<!-- ═══════════════════════════════════════════════════════════ -->
+<div class="screen-section">
+  <div class="screen-label">Screen 2 — Gameplay HUD (2-Row Redesign)</div>
+  <div class="screen-note">
+    Key changes: HUD split across 2 rows for clarity · each section clearly delimited · status badges on row 2 · footer control hint row · HUD row cleared before redraw
+  </div>
+
+  <!-- MODIFY: render_hud() -->
+  <!-- NEW: render_footer(), notify_portal_open() -->
+  <div style="position:relative; max-width:860px;">
+    <span class="badge badge-modify" style="position:absolute;top:-10px;left:0;z-index:10;">[MODIFY] render_hud() · :470-489</span>
+    <span class="badge badge-new" style="position:absolute;top:-10px;left:260px;z-index:10;">[NEW] render_footer()</span>
+    <span class="badge badge-new" style="position:absolute;top:-10px;right:0;z-index:10;">[NEW] notify_portal_open()</span>
+  </div>
+
+  <div class="terminal-window" style="margin-top:18px;">
+    <div class="terminal-titlebar">
+      <span class="tdot"></span><span class="tdot"></span><span class="tdot"></span>
+      <span class="tname">bash — bounce_bash.sh (gameplay)</span>
+    </div>
+    <div class="terminal-body">
+<span class="row-hud1"> BOUNCE BASH  │  ♥ ♥ ♡  Lives: 2  │  ◎ Rings: 3/5  │  Lvl: 2</span>
+<span class="row-hud2"> Score: 00350  │  ⚑ Checkpoint saved  │  [ LARGE ]  [ INVINCIBLE ]</span>
+<span class="row-sep">══════════════════════════════════════════════════════════════════</span>
+<span class="row-map">########################################</span>
+<span class="row-map">#                                      #</span>
+<span class="row-map">#   ◎      ◎          ◎                #</span>
+<span class="row-map">#                         ███          #</span>
+<span class="row-map">#  ███           ◎                     #</span>
+<span class="row-map">#                                      #</span>
+<span class="row-map">#       ███   ▲▲▲▲▲                   #</span>
+<span class="row-map">#                         ◎    ○       #  ← portal (closed)</span>
+<span class="row-map">#                      █████████       #</span>
+<span class="row-map">#        ●                             #</span>
+<span class="row-map">#       ≈≈≈≈≈≈≈≈≈≈≈≈≈≈≈≈≈≈≈≈           #</span>
+<span class="row-map">#       ░░░░░░░░░░░░░░░░░░░░░░░░░░░   #</span>
+<span class="row-map">#  ███                          ███    #</span>
+<span class="row-map">########################################</span>
+<span class="row-sep">══════════════════════════════════════════════════════════════════</span>
+<span class="row-footer"> A/D: Move  │  Space/W: Jump  │  Q: Quit  │  12fps</span>
+</div>
+  </div>
+
+  <div class="annotation-block">
+    <div class="callout">
+      <strong>Row 1:</strong> Title · Lives (with count) · Rings progress · Level. Each section delimited by <code>│</code>. The title stays but doesn't dominate.
+    </div>
+    <div class="callout">
+      <strong>Row 2:</strong> Score on its own line for emphasis · Contextual status (checkpoint, LARGE, INVINCIBLE) — only shown when active. HUD cleared with <code>\e[K</code> (erase-to-EOL) each frame to eliminate stale text.
+    </div>
+    <div class="callout">
+      <strong>Footer row:</strong> Persistent control hint at the bottom. Replaces the need for players to memorize controls after the title screen.
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════ -->
+<!-- SCREEN 2b: PORTAL OPEN NOTIFICATION (overlay) -->
+<!-- ═══════════════════════════════════════════════════════════ -->
+<div class="screen-section">
+  <div class="screen-label">Screen 2b — Portal Opened Notification (In-Game Overlay)</div>
+  <div class="screen-note">
+    New: a brief timed overlay appears when all rings collected, then auto-dismisses. Provides clear feedback currently missing.
+  </div>
+
+  <!-- NEW: notify_portal_open() -->
+  <div style="position:relative; max-width:860px;">
+    <span class="badge badge-new" style="position:absolute;top:-10px;left:0;z-index:10;">[NEW] notify_portal_open() — timed overlay, ~1.5s</span>
+  </div>
+
+  <div class="terminal-window" style="margin-top:18px;">
+    <div class="terminal-titlebar">
+      <span class="tdot"></span><span class="tdot"></span><span class="tdot"></span>
+      <span class="tname">bash — bounce_bash.sh (portal notification overlay)</span>
+    </div>
+    <div class="terminal-body">
+<span class="row-hud1"> BOUNCE BASH  │  ♥ ♥ ♥  Lives: 3  │  ◎ Rings: 5/5  │  Lvl: 1</span>
+<span class="row-hud2"> Score: 00500  │</span>
+<span class="row-sep">══════════════════════════════════════════════════════════════════</span>
+<span class="row-map">#                                      #</span>
+<span class="row-map">#          ┌──────────────────────┐    #</span>
+<span class="row-map">#          │  ✦  PORTAL OPENED!  │    #   ← timed overlay</span>
+<span class="row-map">#          │  Find the exit  ✦   │    #     auto-dismisses</span>
+<span class="row-map">#          └──────────────────────┘    #     after ~1.5s</span>
+<span class="row-map">#                                      #</span>
+<span class="row-map">#                      ✦              #   ← exit (now open)</span>
+<span class="row-map">#                      █████████      #</span>
+<span class="row-map">########################################</span>
+<span class="row-sep">══════════════════════════════════════════════════════════════════</span>
+<span class="row-footer"> A/D: Move  │  Space/W: Jump  │  Q: Quit  │  12fps</span>
+</div>
+  </div>
+</div>
+
+<hr class="divider" />
+
+<!-- ═══════════════════════════════════════════════════════════ -->
+<!-- SCREEN 3: GAME OVER -->
+<!-- ═══════════════════════════════════════════════════════════ -->
+<div class="screen-section">
+  <div class="screen-label">Screen 3 — Game Over Screen (Redesigned)</div>
+  <div class="screen-note">
+    Key changes: bordered panel · score breakdown (level reached, rings collected, final score) · clear key-hint buttons
+  </div>
+
+  <!-- MODIFY: game_over_screen() -->
+  <div style="position:relative; max-width:860px;">
+    <span class="badge badge-modify" style="position:absolute;top:-10px;left:0;z-index:10;">[MODIFY] game_over_screen() · :424-438</span>
+  </div>
+
+  <div class="terminal-window" style="margin-top:18px;">
+    <div class="terminal-titlebar">
+      <span class="tdot"></span><span class="tdot"></span><span class="tdot"></span>
+      <span class="tname">bash — bounce_bash.sh (game over)</span>
+    </div>
+    <div class="terminal-body">
+
+
+
+
+<span class="row-hud1">          ╔═══════════════════════════════════╗</span>
+<span class="row-hud1">          ║          ★  GAME OVER  ★          ║</span>
+<span class="row-hud1">          ╠═══════════════════════════════════╣</span>
+<span class="row-map">          ║   Level Reached   :  2 / 3        ║</span>
+<span class="row-map">          ║   Rings Collected :  8 / 15       ║</span>
+<span class="row-map">          ║   Final Score     :  00750        ║</span>
+<span class="row-hud1">          ╠═══════════════════════════════════╣</span>
+<span class="row-map">          ║   [ R ]  Restart                   ║</span>
+<span class="row-map">          ║   [ Q ]  Quit                      ║</span>
+<span class="row-hud1">          ╚═══════════════════════════════════╝</span>
+
+
+</div>
+  </div>
+
+  <div class="annotation-block">
+    <div class="callout">
+      <strong>Score breakdown:</strong> Shows level reached, total rings collected across all levels (tracked in global), and final score — giving players meaningful context for their run.
+    </div>
+    <div class="callout">
+      <strong>Key hints:</strong> <code>[ R ]</code> and <code>[ Q ]</code> visually styled as buttons. Pause cursor visibility is already in current code (<code>tput cnorm</code>); the panel framing is new.
+    </div>
+  </div>
+</div>
+
+<hr class="divider" />
+
+<!-- ═══════════════════════════════════════════════════════════ -->
+<!-- BEFORE / AFTER COMPARISON TABLE -->
+<!-- ═══════════════════════════════════════════════════════════ -->
+<div class="screen-section">
+  <div class="screen-label">Before → After Summary</div>
+  <table class="compare-table">
+    <thead>
+      <tr>
+        <th>Area</th>
+        <th class="old-col">Current (Before)</th>
+        <th class="new-col">Proposed (After)</th>
+        <th>Function</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>HUD layout</td>
+        <td class="old-col">1 row, everything concatenated, no clear delimiters</td>
+        <td class="new-col">2 rows: identity/lives/rings/level + score/status</td>
+        <td><code>render_hud()</code> <span class="badge badge-modify" style="font-size:9px;">MODIFY</span></td>
+      </tr>
+      <tr>
+        <td>HUD stale text</td>
+        <td class="old-col">Status badges linger after state changes</td>
+        <td class="new-col">Erase-to-EOL (<code>\e[K</code>) on both HUD rows each frame</td>
+        <td><code>render_hud()</code> <span class="badge badge-modify" style="font-size:9px;">MODIFY</span></td>
+      </tr>
+      <tr>
+        <td>Ghost trails</td>
+        <td class="old-col">Ball &amp; movers leave trails; old positions never erased</td>
+        <td class="new-col">Erase old position before drawing new one each tick</td>
+        <td><code>render_ball()</code>, <code>render_movers()</code> <span class="badge badge-modify" style="font-size:9px;">MODIFY</span></td>
+      </tr>
+      <tr>
+        <td>Portal feedback</td>
+        <td class="old-col">Exit tile silently changes; player may not notice</td>
+        <td class="new-col">Timed overlay: "✦ PORTAL OPENED! Find the exit ✦"</td>
+        <td><code>notify_portal_open()</code> <span class="badge badge-new" style="font-size:9px;">NEW</span></td>
+      </tr>
+      <tr>
+        <td>Cheat hint</td>
+        <td class="old-col">"Cheat: type 787898 → invincibility" shown on title</td>
+        <td class="new-col">Removed entirely; cheat discovered naturally</td>
+        <td><code>title_screen()</code> <span class="badge badge-remove" style="background:#f44336;font-size:9px;color:white;padding:1px 6px;border-radius:3px;">REMOVE</span></td>
+      </tr>
+      <tr>
+        <td>"Press ENTER"</td>
+        <td class="old-col">"Press ENTER" but <code>read -rsn1</code> accepts any key</td>
+        <td class="new-col">"Press any key to play!" — matches actual behaviour</td>
+        <td><code>title_screen()</code> <span class="badge badge-modify" style="font-size:9px;">MODIFY</span></td>
+      </tr>
+      <tr>
+        <td>Controls hint</td>
+        <td class="old-col">Title screen only; forgotten during gameplay</td>
+        <td class="new-col">Persistent footer row during gameplay</td>
+        <td><code>render_footer()</code> <span class="badge badge-new" style="font-size:9px;">NEW</span></td>
+      </tr>
+      <tr>
+        <td>Game over info</td>
+        <td class="old-col">Single line: "GAME OVER  Score: X"</td>
+        <td class="new-col">Boxed panel: level, rings, score breakdown</td>
+        <td><code>game_over_screen()</code> <span class="badge badge-modify" style="font-size:9px;">MODIFY</span></td>
+      </tr>
+      <tr>
+        <td>Subshell overhead</td>
+        <td class="old-col"><code>c=$(map_cell ...)</code> in physics loop — subshell per cell</td>
+        <td class="new-col">Inline string-slice: <code>line="${LEVEL_MAP[$r]}"; cell="${line:c:1}"</code></td>
+        <td><code>is_solid()</code>, <code>check_interactions()</code> <span class="badge badge-modify" style="font-size:9px;">MODIFY</span></td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+</body>
+</html>
