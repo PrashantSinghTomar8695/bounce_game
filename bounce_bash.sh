@@ -32,7 +32,8 @@ SAVED_STTY=$(stty -g)          # save full terminal state
 term_setup() {
   tput smcup                   # alternate screen buffer
   tput civis                   # hide cursor
-  stty -echo -icanon -isig min 1 time 0   # raw single-char input, no signals from kbd
+  stty -echo -icanon -isig min 0 time 0   # raw; min 0 = non-blocking reads
+  # (min 1 ignores bash read -t timeout on Linux — ULSAH §3)
   cache_colors                 # cache all tput escape codes (ULSAH §2 – avoid fork loops)
   trap term_cleanup EXIT INT TERM HUP
   trap handle_winch SIGWINCH
@@ -219,16 +220,19 @@ load_level() {
     *) return 1 ;;
   esac
 
-  local r c
+  # Fast @ scan: use bash regex on each row string — no inner char loop
+  # (the char-by-char [[ ]] loop over 800 cells was causing the freeze)
+  local r line
   for r in "${!LEVEL_MAP[@]}"; do
-    local line="${LEVEL_MAP[$r]}"
-    for (( c=0; c < ${#line}; c++ )); do
-      if [[ "${line:c:1}" == '@' ]]; then
-        bx=$c; by=$r; cx=$c; cy=$r
-        LEVEL_MAP[$r]="${line:0:c} ${line:c+1}"
-        break 2
-      fi
-    done
+    line="${LEVEL_MAP[$r]}"
+    if [[ "$line" == *'@'* ]]; then
+      # Find column with bash string ops — no subshell
+      local before="${line%%@*}"
+      local c=${#before}
+      bx=$c; by=$r; cx=$c; cy=$r
+      LEVEL_MAP[$r]="${line:0:c} ${line:c+1}"
+      break
+    fi
   done
 
   bvx=0; bvy=0; ball_r=$BALL_R_SMALL; is_large=0
@@ -453,23 +457,23 @@ lg2tc_v() { printf -v "$1" '%d' $(( 1     + $2 * SCALE_X )); }  # lg2tc_v varnam
 # Frame buffer: accumulate the entire frame into FB, flush once.
 declare FB=""   # frame buffer
 
-# Append a tput cup sequence inline (row/col still need tput – args vary)
-_cup() { FB+=$(tput cup $(( $1 - 1 )) $(( $2 - 1 ))); }   # 1-based
-_fg()  { FB+="${TC[$1]:-}"; }                              # zero forks
+# _cup: append ANSI cursor-position directly — no tput subshell (ULSAH §2)
+# We verified 'cup' capability at startup, so \e[r;cH is safe to use directly.
+_cup() { printf -v _s '\e[%d;%dH' "$1" "$2"; FB+="$_s"; }  # 1-based row,col
+_fg()  { FB+="${TC[$1]:-}"; }                                 # zero forks
 _rst() { FB+="$T_RST"; }
 _bld() { FB+="$T_BOLD"; }
 _str() { FB+="$*"; }
 
 render_hud() {
   local i
-  FB+=$(tput cup 0 0)   # row 1, col 1 (zero-based for tput)
+  printf -v _s '\e[1;1H'; FB+="$_s"   # row 1, col 1 — no subshell
   _fg  $C_HUD; _bld
   _str "BOUNCE BASH  "
   _fg  $C_LIVES
   for (( i=0; i<lives; i++ ));  do _str "♥ "; done
   for (( i=lives; i<3; i++ ));  do _str "♡ "; done
   _fg  $C_HUD
-  # printf -v for zero-fork string formatting
   local hud_str
   printf -v hud_str "  Rings: %d/%d  Score: %05d  Lvl: %d" \
     $(( rings_total - rings_left )) "$rings_total" "$score" "$current_level"
@@ -477,7 +481,7 @@ render_hud() {
   (( invincible )) && { _fg 226; _str "  [INVINCIBLE]"; }
   (( is_large ))   && { _fg $C_BALL_L; _str "  [LARGE]"; }
   _rst
-  FB+=$(tput cup 1 0)   # row 2
+  printf -v _s '\e[2;1H'; FB+="$_s"   # row 2
   local sep; printf -v sep '%*s' "$COLS" ''; sep="${sep// /─}"
   _str "$sep"
 }
@@ -493,7 +497,7 @@ render_map() {
       (( tc = 1 + c * SCALE_X ))
       (( tc > COLS )) && break
       cell="${line:$c:1}"    # explicit $c (ULSAH §2 clarity)
-      FB+=$(tput cup $(( tr-1 )) $(( tc-1 )))
+      printf -v _s '\e[%d;%dH' "$tr" "$tc"; FB+="$_s"
       case "$cell" in
         '#') _fg $C_WALL;        _str '█' ;;
         'T') _fg $C_TRAMP;       _str '▬' ;;
@@ -519,7 +523,7 @@ render_movers() {
     (( tr = MAP_TOP + MOV_Y[i] * SCALE_Y ))
     (( tc = 1      + MOV_X[i] * SCALE_X ))
     (( tr < MAP_TOP || tr > ROWS || tc < 1 || tc > COLS )) && continue
-    FB+=$(tput cup $(( tr-1 )) $(( tc-1 )))
+    printf -v _s '\e[%d;%dH' "$tr" "$tc"; FB+="$_s"
     _fg $C_ENEMY; _bld; _str '◆'; _rst
   done
 }
@@ -529,7 +533,7 @@ render_ball() {
   (( tr = MAP_TOP + by * SCALE_Y ))
   (( tc = 1      + bx * SCALE_X ))
   (( tr < MAP_TOP || tr > ROWS || tc < 1 || tc > COLS )) && return
-  FB+=$(tput cup $(( tr-1 )) $(( tc-1 )))
+  printf -v _s '\e[%d;%dH' "$tr" "$tc"; FB+="$_s"
   if (( is_large )); then
     _fg $C_BALL_L; _bld; _str '◉'
   else
