@@ -11,6 +11,23 @@ A Nokia-Bounce-style neon arcade platformer written in pure Bash (Bash 4+, no ex
 
 ## Quick Start
 
+### Install with DNF / YUM (Fedora, RHEL, Rocky, AlmaLinux)
+
+```bash
+sudo curl -fsSL https://prashantsinghtomar8695.github.io/bounce_game/bounce-bash.repo \
+  -o /etc/yum.repos.d/bounce-bash.repo
+sudo dnf install -y bounce-bash   # or: sudo yum install -y bounce-bash
+bounce-bash
+```
+
+To build the RPM and local repo metadata yourself (requires `rpm-build` and `createrepo_c`):
+
+```bash
+bash packaging/build-rpm.sh
+```
+
+### Run from Source
+
 ```bash
 git clone https://github.com/PrashantSinghTomar8695/bounce_game.git
 cd bounce_game
@@ -91,11 +108,17 @@ bash tests/test_input.sh               # Strict-mode escape-sequence & cleanup t
 ```text
 .
 ├── bounce_bash.sh                 # Main game script & engine
+├── LICENSE                        # MIT License
 ├── assets/                        # Optional neon palette, glyphs & effects pack
 │   ├── neon_assets.sh
 │   ├── neon_effects.sh
 │   ├── neon_glyphs.sh
 │   └── neon_palette.sh
+├── packaging/                     # RPM spec and repo builder
+│   ├── bounce-bash.spec
+│   └── build-rpm.sh
+├── .github/workflows/
+│   └── rpm-repo.yml               # GitHub Pages DNF/YUM repo publisher
 └── tests/
     ├── test_assets.sh
     ├── test_bounce_regressions.sh
