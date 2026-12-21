@@ -31,15 +31,15 @@ done
 # ════════════════════════════════════════════════════════════
 #  TERMINAL SETUP / TEARDOWN   (ULSAH §3 – stty, tput)
 # ════════════════════════════════════════════════════════════
-SAVED_STTY=$(stty -g)          # save full terminal state
+SAVED_STTY=$(stty -g <&3)      # save full terminal state on /dev/tty
+_CLEANED_UP=0
 
 term_setup() {
   tput smcup                   # alternate screen buffer
   tput civis                   # hide cursor
   # min 1: blocking reads block correctly (title screen, game-over prompt).
-  # The game loop uses  read -t 0  (bash select() poll) which never calls
-  # read() when no data is ready, so min 1 does NOT affect it. (ULSAH §3)
-  stty -echo -icanon -isig min 1 time 0
+  # -isig/-ixon/-ixoff: prevent Ctrl+C/Z/\/S/Q from signaling or freezing tty.
+  stty -echo -icanon -isig -ixon -ixoff min 1 time 0 <&3
 
   # fd 4: fork-free sleep via a self-deleting FIFO.
   # read -t N <&4 blocks for N seconds on an empty pipe — no child process,
@@ -50,14 +50,21 @@ term_setup() {
   rm -f "$_fifo"               # unlink name; fd 4 holds the inode open
 
   cache_colors                 # cache all tput escape codes (ULSAH §2)
-  trap term_cleanup EXIT INT TERM HUP
+  trap term_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   trap handle_winch SIGWINCH
 }
 
 term_cleanup() {
-  stty "$SAVED_STTY"
-  tput rmcup
-  tput cnorm
+  if (( _CLEANED_UP )); then
+    return 0
+  fi
+  _CLEANED_UP=1
+  { stty "$SAVED_STTY" <&3; } 2>/dev/null || true
+  tput rmcup 2>/dev/null || true
+  tput cnorm 2>/dev/null || true
   exec 4>&-  2>/dev/null || true   # close sleep FIFO
 }
 
@@ -490,8 +497,13 @@ game_over_screen() {
   move_to $(( r+7 ))  $c; fg 46;  printf '│  R → Restart   │   Q → Quit%*s│' 17 ''
   move_to $(( r+8 ))  $c; fg 196; printf '└%s┘' "$(printf '─%.0s' {1..40})"
   attr_rst; tput cnorm
-  local k
+  _reset_esc_parser
+  local k=""
   while IFS= read -rsn1 k <&3; do
+    if [[ "$_ESC_STATE" != "NORMAL" || "$k" == $'\e' ]]; then
+      _feed_esc_byte "$k"
+      continue
+    fi
     case "${k,,}" in
       r) tput civis; start_game; return ;;
       q) term_cleanup; exit 0 ;;
@@ -682,9 +694,116 @@ _process_key() {              # handle one decoded key string
   # Cheat-code accumulator (only on printable single chars)
   if [[ "${#k}" -eq 1 && "$k" =~ ^[0-9]$ ]]; then
     cheat_str="${cheat_str}${k}"
-    (( ${#cheat_str} > 6 )) && cheat_str="${cheat_str: -6}"
-    [[ "$cheat_str" == "787898" ]] && (( invincible = 1 - invincible )) && cheat_str=""
+    if (( ${#cheat_str} > 6 )); then
+      cheat_str="${cheat_str: -6}"
+    fi
+    if [[ "$cheat_str" == "787898" ]]; then
+      invincible=$(( 1 - invincible ))
+      cheat_str=""
+    fi
   fi
+}
+
+# Stateful escape-sequence parser (survives fragmented reads across frames).
+# States: NORMAL | ESC | SS3 | CSI | CSI_DISCARD
+declare _ESC_STATE="NORMAL"
+declare _ESC_BUF=""
+declare _ESC_KEY=""
+declare -i _ESC_IDLE_TICKS=0
+readonly _ESC_MAX_BUF=32
+
+_reset_esc_parser() {
+  _ESC_STATE="NORMAL"
+  _ESC_BUF=""
+  _ESC_KEY=""
+  _ESC_IDLE_TICKS=0
+}
+
+# Feed one byte into the escape state machine. Sets _ESC_KEY to LEFT/RIGHT/JUMP or "".
+# Never emits raw bytes from incomplete, malformed, or overflowed sequences to normal input.
+_feed_esc_byte() {
+  local ch="$1" _ord=0
+  _ESC_KEY=""
+  _ESC_IDLE_TICKS=0
+
+  if [[ "$ch" == $'\e' ]]; then
+    _ESC_STATE="ESC"
+    _ESC_BUF=""
+    return 0
+  fi
+
+  case "$_ESC_STATE" in
+    ESC)
+      if [[ "$ch" == '[' ]]; then
+        _ESC_STATE="CSI"
+        _ESC_BUF=""
+      elif [[ "$ch" == 'O' ]]; then
+        _ESC_STATE="SS3"
+        _ESC_BUF=""
+      else
+        # 2-byte ESC sequence (e.g. Alt+q): safely discarded.
+        _ESC_STATE="NORMAL"
+        _ESC_BUF=""
+      fi
+      ;;
+    SS3)
+      case "$ch" in
+        D) _ESC_KEY="LEFT"  ;;
+        C) _ESC_KEY="RIGHT" ;;
+        A) _ESC_KEY="JUMP"  ;;
+        # SS3 Down (B) and F1-F4 (P/Q/R/S) are consumed and ignored.
+      esac
+      _ESC_STATE="NORMAL"
+      _ESC_BUF=""
+      ;;
+    CSI)
+      if [[ -z "$ch" ]]; then
+        # Malformed/NUL byte inside CSI: stay in discard mode until CSI final byte or new ESC.
+        _ESC_STATE="CSI_DISCARD"
+        _ESC_BUF=""
+        return 0
+      fi
+      printf -v _ord '%d' "'$ch"
+      if (( _ord >= 0x40 && _ord <= 0x7E )); then
+        # Complete ECMA-48 CSI sequence: parameters/intermediates + final byte.
+        local seq="${_ESC_BUF}${ch}"
+        case "$seq" in
+          D) _ESC_KEY="LEFT"  ;;
+          C) _ESC_KEY="RIGHT" ;;
+          A) _ESC_KEY="JUMP"  ;;
+          # Modified arrows (1;5D), Kitty Ctrl (57442u/57448u), CSI ending in 'q', etc. ignored.
+        esac
+        _ESC_STATE="NORMAL"
+        _ESC_BUF=""
+      elif (( _ord >= 0x20 && _ord <= 0x3F )); then
+        if (( ${#_ESC_BUF} < _ESC_MAX_BUF )); then
+          _ESC_BUF+="$ch"
+        else
+          # Overflow: enter discard state until CSI final byte; never leak bytes to gameplay.
+          _ESC_STATE="CSI_DISCARD"
+          _ESC_BUF=""
+        fi
+      else
+        # Malformed byte inside CSI: enter discard state so trailing bytes (e.g. 'q') never leak.
+        _ESC_STATE="CSI_DISCARD"
+        _ESC_BUF=""
+      fi
+      ;;
+    CSI_DISCARD)
+      if [[ -z "$ch" ]]; then
+        return 0
+      fi
+      printf -v _ord '%d' "'$ch"
+      # Remain in CSI_DISCARD until a valid ECMA-48 final byte (or new ESC handled above).
+      if (( _ord >= 0x40 && _ord <= 0x7E )); then
+        _ESC_STATE="NORMAL"
+      fi
+      ;;
+    *)
+      _ESC_STATE="NORMAL"
+      _ESC_BUF=""
+      ;;
+  esac
 }
 
 read_input() {
@@ -692,34 +811,47 @@ read_input() {
   # (keys not seen this frame will naturally go to 0)
   KEY_LEFT=0; KEY_RIGHT=0; KEY_JUMP=0
 
-  local k esc raw
-  # Drain ALL queued bytes this tick — loop until fd 3 has no more data.
-  # -t 0 = poll only (return immediately if nothing), so no blocking.
-  # This prevents input lag from queued-up keypresses.
-  while IFS= read -rsn1 -t 0 raw <&3 2>/dev/null; do
-    if [[ "$raw" == $'\e' ]]; then
-      # Arrow key: read the [ and letter quickly but with a short timeout
-      # 0.02s is enough for a local terminal; won't block a full frame (0.08s)
-      IFS= read -rsn2 -t 0.05 esc <&3 2>/dev/null || esc=""  # issue #13: 50ms safe for SSH
-      case "$esc" in
-        '[D') _process_key LEFT  ;;
-        '[C') _process_key RIGHT ;;
-        '[A') _process_key JUMP  ;;
-        # bare ESC (esc==""): ignore — don't stall
-      esac
+  local raw=""
+  local -i count=0
+  # Poll fd 3 with read -t 0 (never consumes bytes), then consume 1 byte per step.
+  # Cap per frame so held keys cannot starve rendering.
+  while (( count < 128 )) && read -t 0 <&3 2>/dev/null; do
+    IFS= read -rsn1 -t 0.02 raw <&3 2>/dev/null || break
+    count=$(( count + 1 ))
+    if [[ "$_ESC_STATE" != "NORMAL" || "$raw" == $'\e' ]]; then
+      _feed_esc_byte "$raw"
+      if [[ -n "$_ESC_KEY" ]]; then
+        _process_key "$_ESC_KEY"
+      fi
     else
       case "${raw,,}" in
         a) _process_key LEFT  ;;
         d) _process_key RIGHT ;;
         'w'|' ') _process_key JUMP ;;
         q) _process_key QUIT ;;
-        *) _process_key "$raw" ;;
+        [0-9]) _process_key "$raw" ;;
+        # Ignore control characters (Ctrl+C/D/Q/S/Z/NUL, etc.) and unbound keys.
       esac
     fi
   done
 
-  # Decay jump buffer each tick
-  (( JUMP_BUFFER > 0 )) && (( JUMP_BUFFER-- )) || true
+  # Expire abandoned escape states if no bytes arrive for consecutive frames
+  # (2 frames ~= 160ms for bare ESC; 4 frames ~= 320ms for fragmented CSI/SS3).
+  if (( count == 0 )) && [[ "$_ESC_STATE" != "NORMAL" ]]; then
+    _ESC_IDLE_TICKS=$(( _ESC_IDLE_TICKS + 1 ))
+    local -i max_idle=4
+    if [[ "$_ESC_STATE" == "ESC" ]]; then
+      max_idle=2
+    fi
+    if (( _ESC_IDLE_TICKS >= max_idle )); then
+      _reset_esc_parser
+    fi
+  fi
+
+  # Decay jump buffer each tick (errexit-safe arithmetic assignment)
+  if (( JUMP_BUFFER > 0 )); then
+    JUMP_BUFFER=$(( JUMP_BUFFER - 1 ))
+  fi
 }
 
 apply_input() {
@@ -754,6 +886,23 @@ apply_input() {
 # ════════════════════════════════════════════════════════════
 #  TITLE SCREEN
 # ════════════════════════════════════════════════════════════
+_wait_title_key() {
+  # Read the initial keypress on the title screen and preserve any incomplete
+  # escape state so delayed CSI/SS3 bytes arriving in gameplay are safely consumed.
+  local _any=""
+  IFS= read -rsn1 _any <&3 || return 0
+  if [[ "$_any" == $'\e' ]]; then
+    _feed_esc_byte "$_any"
+    local _drain=""
+    local -i _d=0
+    while (( _d < 64 )) && [[ "$_ESC_STATE" != "NORMAL" ]] && read -t 0 <&3 2>/dev/null; do
+      IFS= read -rsn1 -t 0.02 _drain <&3 2>/dev/null || break
+      _d=$(( _d + 1 ))
+      _feed_esc_byte "$_drain"
+    done
+  fi
+}
+
 title_screen() {
   clr_scr
   move_to 3 8; fg 226; attr_bold
@@ -774,7 +923,7 @@ TITLE
   move_to 16 15; fg $C_RING; printf '◎'; attr_rst; printf " Collect all rings to unlock "; fg $C_PORTAL_ON; printf '✦'; attr_rst; printf " portal"
   # issue #5: cheat code removed from display (accumulator still works)
   move_to 19 15; fg $C_WIN; attr_bold; printf "Press any key to play!"; attr_rst   # issue #8
-  IFS= read -rsn1 <&3   # fd 3 = controlling terminal (ULSAH §3)
+  _wait_title_key
 }
 
 # ════════════════════════════════════════════════════════════
